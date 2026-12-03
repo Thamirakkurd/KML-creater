@@ -2,6 +2,8 @@ package com.bim.kmlgenerator;
 
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.res.Configuration;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -19,6 +21,10 @@ import android.widget.Toast;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -27,6 +33,8 @@ import java.io.OutputStream;
 public class MainActivity extends AppCompatActivity {
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
+    private int insetTop = 0;
+    private int insetBottom = 0;
 
     private final ActivityResultLauncher<Intent> filePickerLauncher =
         registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -46,6 +54,7 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         webView = new WebView(this);
+        webView.setBackgroundColor(getResources().getColor(R.color.window_bg, getResources().getTheme()));
         setContentView(webView);
 
         WebSettings settings = webView.getSettings();
@@ -55,7 +64,13 @@ public class MainActivity extends AppCompatActivity {
         settings.setAllowContentAccess(true);
 
         webView.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
-        webView.setWebViewClient(new WebViewClient());
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                pushInsets();
+            }
+        });
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
@@ -72,6 +87,53 @@ public class MainActivity extends AppCompatActivity {
         });
 
         webView.loadUrl("file:///android_asset/index.html");
+        applyEdgeToEdge();
+    }
+
+    /**
+     * Draws the WebView behind the system bars and hands the real inset sizes to the page,
+     * so the glass header and the floating dock never sit under the status or navigation bar.
+     */
+    private void applyEdgeToEdge() {
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        getWindow().setStatusBarColor(Color.TRANSPARENT);
+        getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        syncSystemBarIcons();
+
+        ViewCompat.setOnApplyWindowInsetsListener(getWindow().getDecorView(), (v, insets) -> {
+            WindowInsetsCompat bars = insets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+            WindowInsetsCompat ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+            float density = getResources().getDisplayMetrics().density;
+            insetTop = Math.round(bars.top / density);
+            insetBottom = Math.max(Math.round(bars.bottom / density), Math.round(ime.bottom / density));
+            pushInsets();
+            return insets;
+        });
+        ViewCompat.requestApplyInsets(getWindow().getDecorView());
+    }
+
+    private void syncSystemBarIcons() {
+        boolean night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+        WindowInsetsControllerCompat controller =
+                WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+        controller.setAppearanceLightStatusBars(!night);
+        controller.setAppearanceLightNavigationBars(!night);
+    }
+
+    private void pushInsets() {
+        if (webView == null) return;
+        String js = "(function(){var s=document.documentElement.style;"
+                + "s.setProperty('--inset-top','" + insetTop + "px');"
+                + "s.setProperty('--inset-bottom','" + insetBottom + "px');})();";
+        webView.evaluateJavascript(js, null);
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        syncSystemBarIcons();
     }
 
     public class AndroidBridge {
