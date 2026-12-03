@@ -21,6 +21,7 @@ import android.widget.Toast;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -54,7 +55,7 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         webView = new WebView(this);
-        webView.setBackgroundColor(getResources().getColor(R.color.window_bg, getResources().getTheme()));
+        webView.setBackgroundColor(getResources().getColor(R.color.window_bg, getTheme()));
         setContentView(webView);
 
         WebSettings settings = webView.getSettings();
@@ -101,9 +102,9 @@ public class MainActivity extends AppCompatActivity {
         syncSystemBarIcons();
 
         ViewCompat.setOnApplyWindowInsetsListener(getWindow().getDecorView(), (v, insets) -> {
-            WindowInsetsCompat bars = insets.getInsets(
+            Insets bars = insets.getInsets(
                     WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
-            WindowInsetsCompat ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+            Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
             float density = getResources().getDisplayMetrics().density;
             insetTop = Math.round(bars.top / density);
             insetBottom = Math.max(Math.round(bars.bottom / density), Math.round(ime.bottom / density));
