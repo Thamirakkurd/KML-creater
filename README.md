@@ -35,3 +35,15 @@
 ## Download & Install
 
 Grab the latest **`BIM-KML-Generator.apk`** from the [**Releases**](../../releases) page, open it on your Android device, and install.
+
+> **Upgrading from an earlier release?** Each release built by GitHub Actions is signed with a different
+> ephemeral debug key, so Android refuses to install a new release over an existing install
+> (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`). Uninstall the previous version first, then install the new
+> APK. See [RELEASING.md](RELEASING.md) for the details and for how to move to a stable release key.
+
+---
+
+## Contributing
+
+- [AGENTS.md](AGENTS.md) — how the app is structured and the conventions to follow.
+- [RELEASING.md](RELEASING.md) — version bumps, tagging, and the APK signing setup.
