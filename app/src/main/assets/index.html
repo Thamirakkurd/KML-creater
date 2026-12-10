@@ -489,6 +489,7 @@
             <input id="globalSeparateChk" type="checkbox" class="chk" />
             <span>Create Files Separately (Global)</span>
           </label>
+          <p class="faint">When on (or when a filter's <strong>Separate</strong> is on), Create KML / Tracker writes one file per filter-value combination, named <em>base_Column-Value.kml</em> in Downloads.</p>
         </section>
       </div>
 
@@ -593,6 +594,9 @@
       const escapeXml = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&apos;');
       const sanitize = s => String(s).replace(/[\\/:*?"<>|]/g, '_').trim() || 'export';
       const isNotEmpty = v => v !== null && v !== undefined && String(v).trim() !== '' && String(v).trim().toLowerCase() !== 'nan';
+      // Strict numeric parse: rejects '36.7abc', '', 'NaN', null instead of silently coercing to a wrong point.
+      const parseCoord = v => { if (!isNotEmpty(v)) return NaN; const n = Number(String(v).trim().replace(',', '.')); return Number.isFinite(n) ? n : NaN; };
+      const isValidCoord = (lat, lon) => Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 && !(lat === 0 && lon === 0);
 
       /* ---------- segmented controls ---------- */
       function moveThumb(thumb, btn) {
@@ -750,19 +754,42 @@
       function buildKmlString(rows) {
         const nc = Array.from(state.nameCols), dc = Array.from(state.descCols);
         const lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<kml xmlns="http://www.opengis.net/kml/2.2">', '<Document>'];
-        let count = 0;
+        let count = 0, skipped = 0;
         rows.forEach(r => {
-          if (!isNotEmpty(r[state.latCol]) || !isNotEmpty(r[state.lonCol])) return;
+          const lat = parseCoord(r[state.latCol]), lon = parseCoord(r[state.lonCol]);
+          if (!isValidCoord(lat, lon)) { skipped++; return; }
           const n = nc.filter(c => isNotEmpty(r[c])).map(c => String(r[c])).join(' - ');
           const d = dc.filter(c => isNotEmpty(r[c])).map(c => String(r[c])).join(' - ');
-          lines.push('<Placemark>', '<name>' + escapeXml(n) + '</name>', '<description>' + escapeXml(d) + '</description>', '<Point><coordinates>' + r[state.lonCol] + ',' + r[state.latCol] + ',0</coordinates></Point>', '</Placemark>');
+          lines.push('<Placemark>', '<name>' + escapeXml(n) + '</name>', '<description>' + escapeXml(d) + '</description>', '<Point><coordinates>' + lon + ',' + lat + ',0</coordinates></Point>', '</Placemark>');
           count++;
         });
         lines.push('</Document></kml>');
-        return { kml: lines.join('\n'), count };
+        return { kml: lines.join('\n'), count, skipped };
       }
 
+      /* ---------- separate-file splitting ---------- */
+      function baseName() { return sanitize((state.fileName || 'export').replace(/\.[^.]+$/, '')); }
+      function getSplitColumns() {
+        const globalOn = el.globalSeparateChk && el.globalSeparateChk.checked;
+        const cols = state.filters.filter(f => f.column && (globalOn || f.separate)).map(f => f.column);
+        return Array.from(new Set(cols));
+      }
+      function groupRowsBySplit(rows, cols) {
+        if (!cols.length) return [{ suffix: '', rows }];
+        const groups = new Map();
+        rows.forEach(r => {
+          const key = cols.map(c => c + '=' + (isNotEmpty(r[c]) ? String(r[c]).trim() : '(blank)')).join(' - ');
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push(r);
+        });
+        return Array.from(groups.entries()).map(([key, grows]) => ({
+          suffix: '_' + sanitize(key).replace(/\s+/g, '_').slice(0, 90), rows: grows
+        }));
+      }
+      function skippedNote(skipped) { return skipped ? ' Skipped ' + skipped + ' row(s) with invalid coordinates.' : ''; }
+
       function saveWorkbook(wb, filename) {
+        if (typeof XLSX === 'undefined') return showToast('Excel engine failed to load — check your connection and reopen the app.', 'error');
         if (window.AndroidBridge && window.AndroidBridge.saveFile) {
           window.AndroidBridge.saveFile(XLSX.write(wb, { bookType: 'xlsx', type: 'base64' }), filename, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
           return;
@@ -782,6 +809,7 @@
 
       el.fileInput.addEventListener('change', async e => {
         const f = e.target.files[0]; if (!f) return;
+        if (typeof XLSX === 'undefined') return showToast('Excel engine failed to load — check your connection and reopen the app. Load Sample still works offline.', 'error');
         try {
           const wb = XLSX.read(await f.arrayBuffer(), { type: 'array' });
           loadDataset(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' }), f.name);
@@ -805,31 +833,54 @@
       el.modalClearAllBtn.addEventListener('click', () => { state.modalTempSelected.clear(); renderModalValues(); });
       el.modalApplyBtn.addEventListener('click', () => { const f = state.filters.find(x => x.id === state.activeModalFilterId); if (f) f.values = Array.from(state.modalTempSelected); el.filterModal.classList.add('hidden'); renderFilterRows(); updatePreviewAndCounts(); });
 
-      function exportAllKml() {
+      function exportKml(respectSplit) {
         if (!state.rows.length) return showToast('Load a file first.', 'warning');
         if (!state.latCol || !state.lonCol) return showToast('Select Lat/Lon columns.', 'warning');
-        const { kml, count } = buildKmlString(getFilteredRows(state.rows));
-        if (!count) return showToast('No valid coordinates found.', 'warning');
-        downloadTextFile(kml, sanitize(state.fileName.replace(/\.[^.]+$/, '')) + '.kml', 'application/vnd.google-earth.kml+xml');
-        showToast('Exported ' + count + ' points to KML.', 'success');
-      }
-      el.createKmlBtn.addEventListener('click', exportAllKml);
-      el.exportAllMapKmlBtn.addEventListener('click', exportAllKml);
-
-      el.createTrackerBtn.addEventListener('click', () => {
         const filtered = getFilteredRows(state.rows);
         if (!filtered.length) return showToast('No matching rows.', 'warning');
-        const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(filtered), 'Tracker');
-        saveWorkbook(wb, sanitize(state.fileName.replace(/\.[^.]+$/, '')) + '_tracker.xlsx');
-        showToast('Exported ' + filtered.length + ' rows to Tracker.', 'success');
+        const splitCols = respectSplit ? getSplitColumns() : [];
+        if (respectSplit && el.globalSeparateChk.checked && !splitCols.length)
+          return showToast('Separate (Global) is on but no filter column is set — add a filter, or turn it off for a single file.', 'warning');
+        const groups = groupRowsBySplit(filtered, splitCols);
+        let total = 0, skipped = 0, files = 0;
+        groups.forEach(g => {
+          const { kml, count, skipped: sk } = buildKmlString(g.rows);
+          skipped += sk;
+          if (!count) return;
+          downloadTextFile(kml, baseName() + g.suffix + '.kml', 'application/vnd.google-earth.kml+xml');
+          total += count; files++;
+        });
+        if (!files) return showToast('No valid coordinates found.' + skippedNote(skipped), 'warning');
+        showToast('Exported ' + total + ' point(s) to ' + files + ' KML file(s) in Downloads.' + skippedNote(skipped), skipped ? 'warning' : 'success');
+      }
+      el.createKmlBtn.addEventListener('click', () => exportKml(true));
+      el.exportAllMapKmlBtn.addEventListener('click', () => exportKml(false));
+
+      el.createTrackerBtn.addEventListener('click', () => {
+        if (typeof XLSX === 'undefined') return showToast('Excel engine failed to load — check your connection and reopen the app.', 'error');
+        const filtered = getFilteredRows(state.rows);
+        if (!filtered.length) return showToast('No matching rows.', 'warning');
+        const splitCols = getSplitColumns();
+        if (el.globalSeparateChk.checked && !splitCols.length)
+          return showToast('Separate (Global) is on but no filter column is set — add a filter, or turn it off for a single file.', 'warning');
+        const groups = groupRowsBySplit(filtered, splitCols);
+        groups.forEach(g => {
+          const wb = XLSX.utils.book_new();
+          XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(g.rows), 'Tracker');
+          saveWorkbook(wb, baseName() + g.suffix + '_tracker.xlsx');
+        });
+        showToast('Exported ' + filtered.length + ' row(s) to ' + groups.length + ' Tracker file(s) in Downloads.', 'success');
       });
 
       /* --- LEAFLET MAP & BOX/LASSO SELECTION --- */
       let map = null, streetLayer = null, satLayer = null, markersLayer = null, selectionShape = null;
 
       function initMap() {
-        if (map || typeof L === 'undefined') return;
+        if (map) return;
+        if (typeof L === 'undefined') {
+          el.mapContainer.innerHTML = '<div style="height:100%;display:grid;place-items:center;text-align:center;padding:24px;color:var(--ink-2);font-size:13px">Map library failed to load (no connection?).<br/>Columns, filters &amp; exports still work — reconnect and reopen for the map.</div>';
+          return;
+        }
         map = L.map(el.mapContainer, { center: [36.735, 43.893], zoom: 13 });
         streetLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', { attribution: 'Esri' }).addTo(map);
         satLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { attribution: 'Esri' });
@@ -909,8 +960,8 @@
         state.plottedRows = [];
         if (state.latCol && state.lonCol) {
           getFilteredRows(state.rows).forEach(row => {
-            const lat = parseFloat(row[state.latCol]), lon = parseFloat(row[state.lonCol]);
-            if (!isNaN(lat) && !isNaN(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) state.plottedRows.push({ lat, lon, row });
+            const lat = parseCoord(row[state.latCol]), lon = parseCoord(row[state.lonCol]);
+            if (isValidCoord(lat, lon)) state.plottedRows.push({ lat, lon, row });
           });
         }
         state.selectedIndices.clear();
@@ -955,12 +1006,14 @@
       el.exportSelectedKmlBtn.addEventListener('click', () => {
         if (!state.selectedIndices.size) return showToast('Select points on the map first.', 'warning');
         const rows = Array.from(state.selectedIndices).map(i => state.plottedRows[i].row);
-        const { kml, count } = buildKmlString(rows);
-        downloadTextFile(kml, sanitize(state.fileName.replace(/\.[^.]+$/, '')) + '_selected.kml', 'application/vnd.google-earth.kml+xml');
-        showToast('Exported ' + count + ' selected point(s) to KML.', 'success');
+        const { kml, count, skipped } = buildKmlString(rows);
+        if (!count) return showToast('No valid coordinates in the selection.' + skippedNote(skipped), 'warning');
+        downloadTextFile(kml, baseName() + '_selected.kml', 'application/vnd.google-earth.kml+xml');
+        showToast('Exported ' + count + ' selected point(s) to KML.' + skippedNote(skipped), skipped ? 'warning' : 'success');
       });
 
       initMap();
+      if (typeof XLSX === 'undefined') showToast('Excel engine failed to load — check your connection. Load Sample works offline.', 'warning');
       switchTab('map');
       setTimeout(syncSegs, 120);
     })();
